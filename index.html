@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>地圖圖磚金字塔 Map Tile Pyramid</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#0d1026;color:#e8eaf6;line-height:1.55}
+header{padding:22px 18px 8px;max-width:1100px;margin:auto}h1{margin:0;font-size:clamp(24px,5vw,40px)}h1 span{color:#818cf8;font-size:.55em;display:block;letter-spacing:.08em}
+.sub{color:#a5a9d6;max-width:780px}main{max-width:1100px;margin:auto;padding:12px 18px 28px;display:grid;gap:14px}
+@media(min-width:860px){main{grid-template-columns:320px 1fr}.wide{grid-column:1/-1}}
+.card{background:#171b3d;border:1px solid #2e356e;border-radius:16px;padding:16px;box-shadow:0 8px 30px rgba(0,0,0,.3)}
+label{display:block;font-size:14px;color:#c3c7f2;margin:12px 0 4px}input[type=range]{width:100%;accent-color:#818cf8}
+input[type=number]{width:100%;padding:9px;border-radius:10px;border:1px solid #3b438a;background:#10142f;color:#e8eaf6;font-size:15px}
+button{width:100%;padding:10px;border-radius:10px;border:1px solid #6366f1;background:#4338ca;color:#fff;font-weight:700;cursor:pointer;margin-top:10px;font-size:15px}
+button.secondary{background:#1d2249;border-color:#3b438a;font-weight:400}
+.presets{display:grid;grid-template-columns:1fr 1fr;gap:8px}.presets button{margin-top:0}
+canvas{width:100%;height:auto;display:block;background:#10142f;border-radius:12px;border:1px solid #2e356e}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}.stat{background:#11152f;border:1px solid #2e356e;border-radius:12px;padding:10px;word-break:break-all}
+.stat b{display:block;font-size:19px;color:#a5b4fc}.stat span{font-size:12px;color:#a5a9d6}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:6px 8px;border-bottom:1px solid #2e356e;text-align:right}
+th:first-child,td:first-child{text-align:left}tr.cur td{background:#252b5e;color:#fff;font-weight:700}
+code{background:#11152f;padding:1px 6px;border-radius:6px;color:#c7d2fe}footer{max-width:1100px;margin:auto;padding:0 18px 30px;color:#7c81b8;font-size:13px}
+.val{color:#a5b4fc;font-weight:700}.scroll{overflow-x:auto}
+</style>
+</head>
+<body>
+<header>
+<h1>地圖圖磚金字塔<span>MAP TILE PYRAMID</span></h1>
+<p class="sub">網路地圖把世界切成 256×256 像素的圖磚：縮放層級 z 每加 1，圖磚數變 4 倍、解析度減半。這頁實作 Web Mercator 的經緯度 ↔ 圖磚座標換算、每層地面解析度，以及任意視窗（viewport）需要載入多少張圖磚的覆蓋計算。</p>
+</header>
+<main>
+<section class="card" aria-label="控制面板">
+<label>地點預設</label>
+<div class="presets">
+<button type="button" class="secondary" data-place="25.033,121.565">台北 101</button>
+<button type="button" class="secondary" data-place="22.627,120.301">高雄</button>
+<button type="button" class="secondary" data-place="35.681,139.767">東京</button>
+<button type="button" class="secondary" data-place="0,0">赤道×本初子午線</button>
+</div>
+<label for="lat">緯度 lat（−85.05～85.05）</label>
+<input id="lat" type="number" step="0.001" value="25.033">
+<label for="lng">經度 lng（−180～180）</label>
+<input id="lng" type="number" step="0.001" value="121.565">
+<label for="zoom">縮放層級 z <span class="val" id="zoomVal">10</span></label>
+<input id="zoom" type="range" min="0" max="19" step="1" value="10">
+<label for="vw">視窗寬度 px <span class="val" id="vwVal">1024</span></label>
+<input id="vw" type="range" min="256" max="2560" step="64" value="1024">
+<label for="vh">視窗高度 px <span class="val" id="vhVal">768</span></label>
+<input id="vh" type="range" min="256" max="1920" step="64" value="768">
+<p style="font-size:13px;color:#a5a9d6">Web Mercator 把緯度截在 ±85.0511°，讓世界剛好是正方形；極區因此被切掉、格陵蘭被放大——這是投影的代價。</p>
+</section>
+<section class="card">
+<canvas id="tiles" width="720" height="520" aria-label="圖磚格網視覺化"></canvas>
+<p id="result" aria-live="polite" style="margin:10px 0 0"></p>
+</section>
+<section class="card wide"><div class="grid" id="stats"></div></section>
+<section class="card wide">
+<h2 style="margin-top:0">各縮放層級一覽（以目前緯度計）</h2>
+<div class="scroll"><table id="ztable"><thead><tr><th>z</th><th>每邊圖磚數</th><th>全球圖磚總數</th><th>地面解析度 m/px</th><th>一張圖磚邊長</th></tr></thead><tbody></tbody></table></div>
+</section>
+<section class="card wide">
+<h2 style="margin-top:0">公式（XYZ / slippy map 慣例）</h2>
+<p><code>n = 2^z</code>；<code>x = floor((lng+180)/360 · n)</code>；<code>y = floor((1 − ln(tan(lat)+sec(lat))/π)/2 · n)</code>。反算圖磚西北角：<code>lng = x/n·360−180</code>，<code>lat = atan(sinh(π·(1−2y/n)))</code>。</p>
+<p>地面解析度 <code>156543.03392 · cos(lat) / 2^z</code> 公尺/像素（赤道 z=0 時一像素約 156.5 公里）。視窗覆蓋：先把中心換成世界像素座標，視窗四角除以 256 取整得到圖磚範圍，x 方向跨越換日線時取模、y 方向截在世界邊界內。</p>
+</section>
+</main>
+<footer>免責聲明：非營利教育用途，教學示意，合成/示範資料。本頁僅示範圖磚數學，不載入任何真實地圖圖磚；座標換算為教學用途。</footer>
+<script>
+(function(){
+'use strict';
+var MAX_LAT=85.05112878,TILE=256,EQ_RES=156543.03392; // 赤道 z=0 解析度 m/px
+function clamp(v,a,b){return v<a?a:(v>b?b:v);}
+function clampLat(lat){return clamp(lat,-MAX_LAT,MAX_LAT);}
+function wrapLng(lng){var w=((lng+180)%360+360)%360-180;return w=== -180&&lng>0?180:w;}
+function latLngToTile(lat,lng,z){
+  z=Math.max(0,Math.floor(z));
+  var n=Math.pow(2,z),la=clampLat(lat)*Math.PI/180;
+  var x=Math.floor((wrapLng(lng)+180)/360*n);
+  var y=Math.floor((1-Math.log(Math.tan(la)+1/Math.cos(la))/Math.PI)/2*n);
+  return{x:clamp(x,0,n-1),y:clamp(y,0,n-1),z:z};
+}
+function tileToLatLng(x,y,z){
+  var n=Math.pow(2,z);
+  var lng=x/n*360-180;
+  var lat=Math.atan(Math.sinh(Math.PI*(1-2*y/n)))*180/Math.PI;
+  return{lat:lat,lng:lng};
+}
+function tileBounds(x,y,z){
+  var nw=tileToLatLng(x,y,z),se=tileToLatLng(x+1,y+1,z);
+  return{north:nw.lat,west:nw.lng,south:se.lat,east:se.lng};
+}
+function resolution(lat,z){return EQ_RES*Math.cos(clampLat(lat)*Math.PI/180)/Math.pow(2,z);}
+function tileCount(z){var n=Math.pow(2,z);return n*n;}
+function latLngToPixel(lat,lng,z){
+  var n=Math.pow(2,z)*TILE,la=clampLat(lat)*Math.PI/180;
+  return{x:(wrapLng(lng)+180)/360*n,
+         y:(1-Math.log(Math.tan(la)+1/Math.cos(la))/Math.PI)/2*n};
+}
+function pixelToLatLng(px,py,z){
+  var n=Math.pow(2,z)*TILE;
+  var lng=px/n*360-180;
+  var lat=Math.atan(Math.sinh(Math.PI*(1-2*py/n)))*180/Math.PI;
+  return{lat:lat,lng:wrapLng(lng)};
+}
+// 經緯度範圍 → 圖磚覆蓋（支援跨換日線 east<west）
+function coverage(bounds,z){
+  var nw=latLngToTile(bounds.north,bounds.west,z);
+  var se=latLngToTile(bounds.south,bounds.east,z);
+  var n=Math.pow(2,z),xs=[],x;
+  if(bounds.east>=bounds.west){for(x=nw.x;x<=se.x;x++)xs.push(x);}
+  else{for(x=nw.x;x<n;x++)xs.push(x);for(x=0;x<=se.x;x++)xs.push(x);}
+  var tiles=[];
+  for(var yi=nw.y;yi<=se.y;yi++)for(var xi=0;xi<xs.length;xi++)tiles.push({x:xs[xi],y:yi,z:z});
+  return{tiles:tiles,count:tiles.length,cols:xs.length,rows:se.y-nw.y+1,
+         minX:nw.x,maxX:se.x,minY:nw.y,maxY:se.y};
+}
+function coverageCount(bounds,z){return coverage(bounds,z).count;}
+// 視窗（中心 + 像素尺寸）→ 需要的圖磚
+function viewportCoverage(lat,lng,z,widthPx,heightPx){
+  var c=latLngToPixel(lat,lng,z),n=Math.pow(2,z);
+  var minTx=Math.floor((c.x-widthPx/2)/TILE),maxTx=Math.floor((c.x+widthPx/2-1)/TILE);
+  var minTy=clamp(Math.floor((c.y-heightPx/2)/TILE),0,n-1);
+  var maxTy=clamp(Math.floor((c.y+heightPx/2-1)/TILE),0,n-1);
+  var tiles=[];
+  for(var y=minTy;y<=maxTy;y++)for(var x=minTx;x<=maxTx;x++)
+    tiles.push({x:((x%n)+n)%n,y:y,z:z});
+  return{tiles:tiles,count:tiles.length,cols:maxTx-minTx+1,rows:maxTy-minTy+1,
+         minX:minTx,maxX:maxTx,minY:minTy,maxY:maxTy,centerPixel:c};
+}
+function formatDist(m){
+  if(m>=1000)return (m/1000).toFixed(m>=100000?0:1)+' km';
+  if(m>=1)return m.toFixed(1)+' m';
+  return (m*100).toFixed(1)+' cm';
+}
+var state={lat:25.033,lng:121.565,z:10,vw:1024,vh:768,tile:null,viewport:null};
+function el(id){return document.getElementById(id);}
+function ctxOf(c){try{return c&&c.getContext?c.getContext('2d'):null;}catch(e){return null;}}
+function update(){
+  state.lat=parseFloat(el('lat').value)||0;
+  state.lng=parseFloat(el('lng').value)||0;
+  state.z=parseInt(el('zoom').value,10);
+  state.vw=parseInt(el('vw').value,10);state.vh=parseInt(el('vh').value,10);
+  el('zoomVal').textContent=state.z;el('vwVal').textContent=state.vw;el('vhVal').textContent=state.vh;
+  state.tile=latLngToTile(state.lat,state.lng,state.z);
+  state.viewport=viewportCoverage(state.lat,state.lng,state.z,state.vw,state.vh);
+  var b=tileBounds(state.tile.x,state.tile.y,state.z);
+  var res=resolution(state.lat,state.z);
+  el('result').textContent='中心圖磚 z/x/y = '+state.z+'/'+state.tile.x+'/'+state.tile.y+
+    '，範圍緯度 '+b.south.toFixed(4)+'～'+b.north.toFixed(4)+'、經度 '+b.west.toFixed(4)+'～'+b.east.toFixed(4)+
+    '。'+state.vw+'×'+state.vh+' 視窗需要 '+state.viewport.cols+'×'+state.viewport.rows+' = '+state.viewport.count+' 張圖磚。';
+  var items=[[state.z+'/'+state.tile.x+'/'+state.tile.y,'中心圖磚 z/x/y'],
+    [res.toFixed(res<1?3:2)+' m/px','地面解析度'],
+    [formatDist(res*TILE),'一張圖磚邊長（地面）'],
+    [tileCount(state.z).toLocaleString('en-US'),'此層全球圖磚總數'],
+    [state.viewport.count+' 張','視窗覆蓋圖磚'],
+    [formatDist(res*state.vw)+' × '+formatDist(res*state.vh),'視窗地面範圍']];
+  el('stats').innerHTML=items.map(function(it){return '<div class="stat"><b>'+it[0]+'</b><span>'+it[1]+'</span></div>';}).join('');
+  var rows='';
+  for(var z=0;z<=19;z++){
+    var r=resolution(state.lat,z);
+    rows+='<tr'+(z===state.z?' class="cur"':'')+'><td>'+z+'</td><td>'+Math.pow(2,z).toLocaleString('en-US')+
+      '</td><td>'+tileCount(z).toLocaleString('en-US')+'</td><td>'+r.toFixed(r<1?3:2)+
+      '</td><td>'+formatDist(r*TILE)+'</td></tr>';
+  }
+  el('ztable').querySelector('tbody').innerHTML=rows;
+  draw();
+}
+function draw(){
+  var canvas=el('tiles'),ctx=ctxOf(canvas);if(!ctx||!state.viewport)return;
+  var W=canvas.width,H=canvas.height;
+  ctx.clearRect(0,0,W,H);
+  var vp=state.viewport,cols=vp.cols,rows=vp.rows;
+  var cell=Math.min((W-40)/cols,(H-40)/rows,150);
+  var ox=(W-cell*cols)/2,oy=(H-cell*rows)/2;
+  var n=Math.pow(2,state.z);
+  for(var r=0;r<rows;r++)for(var c=0;c<cols;c++){
+    var tx=((vp.minX+c)%n+n)%n,ty=vp.minY+r;
+    var isCenter=(tx===state.tile.x&&ty===state.tile.y);
+    ctx.fillStyle=isCenter?'#4338ca':((r+c)%2?'#1a1f47':'#151a3c');
+    ctx.fillRect(ox+c*cell,oy+r*cell,cell,cell);
+    ctx.strokeStyle=isCenter?'#fbbf24':'#3b438a';ctx.lineWidth=isCenter?2.5:1;
+    ctx.strokeRect(ox+c*cell,oy+r*cell,cell,cell);
+    if(cell>=44){ctx.fillStyle=isCenter?'#fff':'#a5a9d6';
+      ctx.font='12px system-ui,sans-serif';ctx.textAlign='center';
+      ctx.fillText(state.z+'/'+tx+'/'+ty,ox+c*cell+cell/2,oy+r*cell+cell/2+4);}
+  }
+  // 中心點在中心圖磚內的相對位置
+  var cp=latLngToPixel(state.lat,state.lng,state.z);
+  var fx=(cp.x-state.tile.x*TILE)/TILE,fy=(cp.y-state.tile.y*TILE)/TILE;
+  var ccx=state.tile.x-((vp.minX%n)+n)%n;if(ccx<0)ccx+=n;
+  // 以視窗圖磚範圍重算中心格索引（處理換日線取模）
+  var idxC=0,idxR=state.tile.y-vp.minY;
+  for(var c2=0;c2<cols;c2++){if(((vp.minX+c2)%n+n)%n===state.tile.x){idxC=c2;break;}}
+  var px=ox+(idxC+fx)*cell,py=oy+(idxR+fy)*cell;
+  ctx.fillStyle='#f472b6';ctx.beginPath();ctx.arc(px,py,6,0,Math.PI*2);ctx.fill();
+  ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.stroke();
+}
+function bind(){
+  ['lat','lng','zoom','vw','vh'].forEach(function(id){
+    el(id).addEventListener('input',update);el(id).addEventListener('change',update);});
+  var btns=document.querySelectorAll('[data-place]');
+  for(var i=0;i<btns.length;i++)(function(b){b.addEventListener('click',function(){
+    var p=b.getAttribute('data-place').split(',');
+    el('lat').value=p[0];el('lng').value=p[1];update();});})(btns[i]);
+}
+window.__app={latLngToTile:latLngToTile,tileToLatLng:tileToLatLng,tileBounds:tileBounds,
+  resolution:resolution,tileCount:tileCount,coverage:coverage,coverageCount:coverageCount,
+  viewportCoverage:viewportCoverage,latLngToPixel:latLngToPixel,pixelToLatLng:pixelToLatLng,
+  clampLat:clampLat,wrapLng:wrapLng,formatDist:formatDist,state:state,update:update,MAX_LAT:MAX_LAT};
+if(document.getElementById('tiles')){bind();update();}
+})();
+</script>
+</body>
+</html>
